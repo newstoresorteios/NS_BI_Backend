@@ -3,7 +3,7 @@ from decimal import Decimal
 import pytest
 
 import app.adaptor as adaptor_module
-from app.adaptor import Adaptor, _order_detail, _sale_status
+from app.adaptor import Adaptor, _order_detail, _sale_status, order_payment_fee
 
 
 @pytest.fixture(autouse=True)
@@ -24,7 +24,7 @@ def tray_settings(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_list_translates_tray_products_and_pagination(monkeypatch):
-    async def fake_get(self, path, *, params=None, retries=8):
+    async def fake_get(self, path, *, params=None, retries=8, store=None):
         assert path == "/internal/products"
         assert params == {"page": 1, "limit": 50}
         return {
@@ -56,7 +56,7 @@ async def test_list_translates_tray_products_and_pagination(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_orders_use_small_pages_for_frequent_checkpoints(monkeypatch):
-    async def fake_get(self, path, *, params=None, retries=8):
+    async def fake_get(self, path, *, params=None, retries=8, store=None):
         assert path == "/internal/orders"
         assert params == {"page": 1, "limit": 10, "sort": "id_desc"}
         return {
@@ -74,7 +74,7 @@ async def test_orders_use_small_pages_for_frequent_checkpoints(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_orders_migrate_ascending_cursor_to_newest_first(monkeypatch):
-    async def fake_get(self, path, *, params=None, retries=8):
+    async def fake_get(self, path, *, params=None, retries=8, store=None):
         assert path == "/internal/orders"
         assert params == {"page": 1, "limit": 10, "sort": "id_desc"}
         return {
@@ -92,7 +92,7 @@ async def test_orders_migrate_ascending_cursor_to_newest_first(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_order_history_uses_explicit_date_range_and_resumable_page(monkeypatch):
-    async def fake_get(self, path, *, params=None, retries=8):
+    async def fake_get(self, path, *, params=None, retries=8, store=None):
         assert path == "/internal/orders"
         assert params == {
             "page": 3,
@@ -123,7 +123,7 @@ async def test_order_history_uses_explicit_date_range_and_resumable_page(monkeyp
 
 @pytest.mark.asyncio
 async def test_history_rejects_ignored_date_filter(monkeypatch):
-    async def fake_get(self, path, *, params=None, retries=8):
+    async def fake_get(self, path, *, params=None, retries=8, store=None):
         return {"orders": [{"id": 9, "date": "2026-09-30"}],
                 "paging": {"total": 1, "page": 1, "limit": 50}}
     monkeypatch.setattr(Adaptor, "_get", fake_get)
@@ -135,7 +135,7 @@ async def test_history_rejects_ignored_date_filter(monkeypatch):
 async def test_order_detail_complements_header_when_complete_only_has_items(monkeypatch):
     calls = []
 
-    async def fake_get(self, path, *, params=None, retries=8):
+    async def fake_get(self, path, *, params=None, retries=8, store=None):
         calls.append(path)
         if path.endswith("/complete"):
             return {
@@ -169,7 +169,7 @@ async def test_order_detail_complements_header_when_complete_only_has_items(monk
 
 @pytest.mark.asyncio
 async def test_customer_preserves_complete_registration(monkeypatch):
-    async def fake_get(self, path, *, params=None, retries=8):
+    async def fake_get(self, path, *, params=None, retries=8, store=None):
         assert path == "/internal/customers"
         assert params == {"page": 1, "limit": 50, "sort": "id_desc"}
         return {
@@ -205,7 +205,7 @@ async def test_customer_preserves_complete_registration(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_customers_migrate_ascending_cursor_to_newest_first(monkeypatch):
-    async def fake_get(self, path, *, params=None, retries=8):
+    async def fake_get(self, path, *, params=None, retries=8, store=None):
         assert path == "/internal/customers"
         assert params == {"page": 1, "limit": 50, "sort": "id_desc"}
         return {
@@ -244,7 +244,7 @@ async def test_extended_resources_preserve_normalized_payload(
     path,
     key,
 ):
-    async def fake_get(self, requested_path, *, params=None, retries=8):
+    async def fake_get(self, requested_path, *, params=None, retries=8, store=None):
         assert requested_path == path
         assert params == {"page": 1, "limit": 50}
         return {
@@ -321,3 +321,12 @@ def test_order_complete_preserves_every_item_and_discount():
 )
 def test_tray_status_is_mapped_to_analytics_status(payload, expected):
     assert _sale_status(payload) == expected
+
+
+def test_payment_fee_survives_list_complete_and_legacy_storage():
+    listed = {"id": "20", "payment_method_rate": "12.25"}
+    complete = {"order": {"id": "20"}, "payment": {"payment_method_rate": "12.25", "interest": "25.00"}}
+    assert order_payment_fee(listed) == "12.25"
+    assert _order_detail(complete, "20")["taxa_pagamento"] == "12.25"
+    assert order_payment_fee({"tray": complete}) == "12.25"
+    assert order_payment_fee({"payment": {"payment_method_rate": "0", "interest": "25"}}) is None

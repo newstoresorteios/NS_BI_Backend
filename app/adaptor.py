@@ -325,6 +325,25 @@ def _sold_order_stub(row: dict) -> dict:
     return {"id": row.get("order_id")}
 
 
+def order_payment_fee(row: object) -> str | None:
+    """Read the documented Tray fee from a list row, complete reply or stored payload."""
+    if not isinstance(row, dict):
+        return None
+    tray = row.get("tray")
+    fields = [row.get("taxa_pagamento"), row.get("payment_method_rate")]
+    for container in (row, tray):
+        if not isinstance(container, dict):
+            continue
+        for source in (container.get("payment"), container.get("order"), container):
+            if isinstance(source, dict):
+                fields.append(source.get("payment_method_rate"))
+    for value in fields:
+        amount = _decimal(value)
+        if amount.is_finite() and 0 < amount < Decimal("1000000000000"):
+            return str(amount)
+    return None
+
+
 def _order_header(row: dict) -> dict:
     address = row.get("customer_address") or row.get("CustomerAddress") or {}
     if isinstance(address, list):
@@ -346,6 +365,7 @@ def _order_header(row: dict) -> dict:
         "total": row.get("total") or 0,
         "total_liquido": row.get("total") or 0,
         "condicao_pagamento_id": row.get("payment_method_id"),
+        "taxa_pagamento": order_payment_fee(row),
         "metodo_envio_id": _first(row, "shipping_id", "shipping_method_id"),
         "metodo_envio": _first(row, "shipment", "shipping_method"),
         "valor_frete": _first(row, "shipment_value", "shipping_value", "shipping_cost"),
@@ -398,6 +418,8 @@ def _order_detail(payload: dict, order_id: str) -> dict:
         for key, value in _order_header({"id": order_id, **combined_order}).items()
         if value is not None
     }
+    if fee := order_payment_fee(payload):
+        header["taxa_pagamento"] = fee
     header["tray"] = payload
     if products_present:
         header["itens"] = []

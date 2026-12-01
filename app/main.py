@@ -2,10 +2,11 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from secrets import compare_digest
 from typing import Literal
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import desc, func, select
@@ -32,7 +33,7 @@ from app.routers.crm import router as crm_router
 from app.routers.exports import router as exports_router
 from app.schemas.data_quality import DataQualityResponse
 from app.services.data_quality import build_data_quality_report
-from app.adaptor import adaptor, clear_cancel, keep_adaptor_warm, request_cancel
+from app.adaptor import adaptor, clear_cancel, keep_adaptor_warm, order_payment_fee, request_cancel
 from app.sync import (
     ORDER_HISTORY_RESOURCE,
     SYNC_LEASE_TTL,
@@ -260,12 +261,20 @@ def get_product_movers(
 
 @app.get("/api/v1/orders")
 def orders(
+    response: Response,
     limit: int = Query(200, le=2000),
     days: int = Query(0, ge=0, le=3650),
     sort: str | None = Query(None),
     order: str = Query("desc", pattern="^(asc|desc)$"),
     db: Session = Depends(db_session),
+    authorization: str | None = Header(default=None),
 ):
+    expected = settings().tray_adaptor_token.strip()
+    supplied = authorization[7:].strip() if isinstance(authorization, str) and authorization.lower().startswith("bearer ") else ""
+    include_fee = bool(expected and supplied and compare_digest(supplied.encode(), expected.encode()))
+    response.headers["Vary"] = "Authorization"
+    if include_fee:
+        response.headers["Cache-Control"] = "private, no-store"
     customers = {x.mercos_id: x.name for x in db.scalars(select(Customer))}
     sellers = {x.mercos_id: x.name for x in db.scalars(select(Seller))}
     start = period_start(days)
@@ -293,6 +302,7 @@ def orders(
             "status": x.status,
             "date": x.issued_at,
             "total": x.total,
+            **({"payment_method_rate": order_payment_fee(x.raw)} if include_fee else {}),
         }
         for x in db.scalars(q.limit(limit))
     ]

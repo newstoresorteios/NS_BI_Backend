@@ -11,7 +11,7 @@ import httpx
 from fastapi import HTTPException
 from sqlalchemy import delete, func, select, text
 
-from app.adaptor import adaptor, order_history_cursor
+from app.adaptor import adaptor, order_history_cursor, order_payment_fee
 from app.config import settings
 from app.database import SessionLocal
 from app.domain.order_status import VALID_SALE_STATUSES, status_sql_in
@@ -678,6 +678,8 @@ def _upsert_rows(db, resource: str, rows: list):
                 obj.source_updated_at = dt(row.get("ultima_alteracao"))
             previous_raw = obj.raw if isinstance(obj.raw, dict) else {}
             obj.raw = {**previous_raw, **row}
+            if fee := order_payment_fee(row) or order_payment_fee(previous_raw):
+                obj.raw["taxa_pagamento"] = fee
             db.add(obj)
             db.flush()
             if items_present:
